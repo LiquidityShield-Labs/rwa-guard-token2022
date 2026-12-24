@@ -14,8 +14,9 @@ import {
   deriveKycPda,
   setupFreshEnvironment,
 } from "./helpers/setup";
+import { expectRevert } from "./helpers/assertions";
 
-describe("02_happy_paths: Mint, Compliant Transfer, Self-Transfer, Burn, Seize & Governance", () => {
+describe("[Happy Paths] Mint, Compliant Transfer, Burn, Atomic Seize & Two-Step Governance", () => {
   let ctx: TestContext;
   let aliceAta: PublicKey;
   let bobAta: PublicKey;
@@ -177,7 +178,7 @@ describe("02_happy_paths: Mint, Compliant Transfer, Self-Transfer, Burn, Seize &
     expect(mintInfo.supply).to.equal(850_000n);
   });
 
-  it("HP-08: compliance_officer executes regulatory_seize into verified recovery vault", async () => {
+  it("HP-08: compliance_officer executes atomic regulatory_seize with net-zero supply delta", async () => {
     const aliceKyc = deriveKycPda(
       ctx.program.programId,
       ctx.mint.publicKey,
@@ -223,7 +224,7 @@ describe("02_happy_paths: Mint, Compliant Transfer, Self-Transfer, Burn, Seize &
     expect(mintInfo.supply).to.equal(850_000n);
   });
 
-  it("HP-09: admin toggles pause/unpause and rotates a role key", async () => {
+  it("HP-09: admin toggles pause/unpause and rotates operational role keys", async () => {
     await ctx.program.methods
       .setPaused(true)
       .accounts({
@@ -252,7 +253,6 @@ describe("02_happy_paths: Mint, Compliant Transfer, Self-Transfer, Burn, Seize &
     const newBurner = Keypair.generate();
     await ctx.program.methods
       .rotateRoles({
-        newAdmin: null,
         newKycRegistrar: null,
         newIssuer: null,
         newBurnAuthority: newBurner.publicKey,
@@ -272,6 +272,56 @@ describe("02_happy_paths: Mint, Compliant Transfer, Self-Transfer, Burn, Seize &
     expect(cfg.paused).to.be.false;
     expect(cfg.burnAuthority.toBase58()).to.equal(
       newBurner.publicKey.toBase58()
+    );
+  });
+
+  it("HP-10: two-step admin ownership transfer (propose_admin -> accept_admin) revokes old admin", async () => {
+    const newAdmin = Keypair.generate();
+
+    await ctx.program.methods
+      .proposeAdmin(newAdmin.publicKey)
+      .accounts({
+        admin: ctx.admin.publicKey,
+        mint: ctx.mint.publicKey,
+        config: ctx.configPda,
+      })
+      .signers([ctx.admin])
+      .rpc();
+
+    let cfg: any = await (ctx.program.account as any).complianceConfig.fetch(
+      ctx.configPda
+    );
+    expect(cfg.pendingAdmin.toBase58()).to.equal(newAdmin.publicKey.toBase58());
+    expect(cfg.admin.toBase58()).to.equal(ctx.admin.publicKey.toBase58());
+
+    await ctx.program.methods
+      .acceptAdmin()
+      .accounts({
+        newAdmin: newAdmin.publicKey,
+        mint: ctx.mint.publicKey,
+        config: ctx.configPda,
+      })
+      .signers([newAdmin])
+      .rpc();
+
+    cfg = await (ctx.program.account as any).complianceConfig.fetch(
+      ctx.configPda
+    );
+    expect(cfg.admin.toBase58()).to.equal(newAdmin.publicKey.toBase58());
+    expect(cfg.pendingAdmin).to.be.null;
+
+    // Old admin is immediately revoked
+    await expectRevert(
+      ctx.program.methods
+        .setPaused(true)
+        .accounts({
+          admin: ctx.admin.publicKey,
+          mint: ctx.mint.publicKey,
+          config: ctx.configPda,
+        })
+        .signers([ctx.admin])
+        .rpc(),
+      ["UnauthorizedAdmin"]
     );
   });
 });

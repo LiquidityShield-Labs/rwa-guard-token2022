@@ -14,7 +14,7 @@ import {
   setupFreshEnvironment,
 } from "./helpers/setup";
 
-describe("01_setup_and_kyc: Mint Extensions, ExtraAccountMetaList & KYC Lifecycle", () => {
+describe("[Setup & Lifecycle] Mint Extensions, ExtraAccountMetaList & KYC Registry", () => {
   let ctx: TestContext;
 
   before(async () => {
@@ -49,6 +49,7 @@ describe("01_setup_and_kyc: Mint Extensions, ExtraAccountMetaList & KYC Lifecycl
       ctx.configPda
     );
     expect(config.admin.toBase58()).to.equal(ctx.admin.publicKey.toBase58());
+    expect(config.pendingAdmin).to.be.null;
     expect(config.kycRegistrar.toBase58()).to.equal(
       ctx.kycRegistrar.publicKey.toBase58()
     );
