@@ -1,0 +1,27 @@
+{
+  "name": "rwa-guard-token2022",
+  "version": "0.1.0",
+  "description": "Licensed RWA compliance PoC on Solana Token-2022 with Transfer Hook, Permanent Delegate, and Permissioned Burn",
+  "scripts": {
+    "test": "anchor test",
+    "typecheck": "tsc --noEmit",
+    "lint:ts": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@coral-xyz/anchor": "^0.31.1",
+    "@solana/spl-token": "^0.4.13",
+    "@solana/web3.js": "^1.98.0"
+  },
+  "overrides": {
+    "uuid": "8.3.2"
+  },
+  "devDependencies": {
+    "@types/chai": "^4.3.20",
+    "@types/mocha": "^10.0.10",
+    "@types/node": "^22.10.0",
+    "chai": "^4.5.0",
+    "mocha": "^10.8.2",
+    "ts-mocha": "^10.0.0",
+    "typescript": "^5.7.3"
+  }
+}

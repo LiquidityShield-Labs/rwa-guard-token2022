@@ -1,0 +1,81 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+env:
+  SOLANA_VERSION: "2.1.21"
+  ANCHOR_VERSION: "0.31.1"
+  NODE_VERSION: "22"
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo & Anchor builds
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Install Solana CLI
+        run: |
+          sh -c "$(curl -sSfL https://release.anza.xyz/v${SOLANA_VERSION}/install)"
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> $GITHUB_PATH
+
+      - name: Install Anchor CLI (prebuilt)
+        run: |
+          mkdir -p "$HOME/.avm/bin"
+          curl -fsSL "https://github.com/coral-xyz/anchor/releases/download/v${ANCHOR_VERSION}/anchor-${ANCHOR_VERSION}-x86_64-unknown-linux-gnu" \
+            -o "$HOME/.avm/bin/anchor"
+          chmod +x "$HOME/.avm/bin/anchor"
+          echo "$HOME/.avm/bin" >> $GITHUB_PATH
+
+      - name: Print exact toolchain versions
+        run: |
+          echo "=== Toolchain Versions ==="
+          rustc --version
+          solana --version
+          anchor --version
+          node --version
+
+      - name: Generate ephemeral localnet keypair
+        run: |
+          mkdir -p ~/.config/solana
+          solana-keygen new --no-bip39-passphrase -o ~/.config/solana/id.json --force
+
+      - name: Install Node dependencies & TypeScript check
+        run: |
+          npm install
+          npm run typecheck
+
+      - name: Rust clippy lint
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Anchor build & test
+        run: |
+          anchor build
+          anchor test --skip-build
