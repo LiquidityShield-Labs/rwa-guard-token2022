@@ -1,3 +1,6 @@
+//! Initializes a Token-2022 RWA Mint with `TransferHook` + `PermanentDelegate` extensions
+//! and persists its [`ComplianceConfig`] PDA.
+
 use anchor_lang::prelude::*;
 use anchor_lang::solana_program::program::invoke;
 use anchor_lang::system_program::{create_account, CreateAccount};
@@ -9,20 +12,28 @@ use anchor_spl::token_2022::spl_token_2022::{
 use anchor_spl::token_2022::Token2022;
 
 use crate::constants::{CONFIG_SEED, MINT_AUTHORITY_SEED, PERMANENT_DELEGATE_SEED};
+use crate::errors::RwaGuardError;
 use crate::events::MintInitialized;
 use crate::state::ComplianceConfig;
 
+/// Parameters required to initialize a regulated Token-2022 RWA mint.
 #[derive(AnchorSerialize, AnchorDeserialize, Clone)]
 pub struct InitializeMintArgs {
+    /// Decimal precision for the Token-2022 mint (e.g. `6` for institutional stable/RWA units).
     pub decimals: u8,
+    /// Non-zero pubkey authorized to manage `KycRecord` PDAs.
     pub kyc_registrar: Pubkey,
+    /// Non-zero pubkey authorized to mint tokens to KYC-verified wallets.
     pub issuer: Pubkey,
+    /// Non-zero pubkey authorized to execute `permissioned_burn`.
     pub burn_authority: Pubkey,
+    /// Non-zero pubkey authorized to execute `regulatory_seize`.
     pub compliance_officer: Pubkey,
 }
 
 #[derive(Accounts)]
 pub struct InitializeMint<'info> {
+    /// Initial governance admin and rent payer.
     #[account(mut)]
     pub admin: Signer<'info>,
 
@@ -30,6 +41,7 @@ pub struct InitializeMint<'info> {
     #[account(mut)]
     pub mint: Signer<'info>,
 
+    /// Global compliance configuration PDA for this mint.
     #[account(
         init,
         payer = admin,
@@ -39,14 +51,14 @@ pub struct InitializeMint<'info> {
     )]
     pub config: Account<'info, ComplianceConfig>,
 
-    /// CHECK: Zero-data PDA acting as the Token-2022 Mint Authority.
+    /// CHECK: Zero-data PDA configured as the Token-2022 Mint Authority.
     #[account(
         seeds = [MINT_AUTHORITY_SEED, mint.key().as_ref()],
         bump,
     )]
     pub mint_authority: UncheckedAccount<'info>,
 
-    /// CHECK: Zero-data PDA acting as the Token-2022 Permanent Delegate.
+    /// CHECK: Zero-data PDA configured as the Token-2022 Permanent Delegate.
     #[account(
         seeds = [PERMANENT_DELEGATE_SEED, mint.key().as_ref()],
         bump,
@@ -57,7 +69,18 @@ pub struct InitializeMint<'info> {
     pub system_program: Program<'info, System>,
 }
 
+/// Allocates the Token-2022 mint account, initializes extensions *before* `initialize_mint2`
+/// (as required by Token-2022 TLV layout rules), and writes [`ComplianceConfig`].
 pub fn handler(ctx: Context<InitializeMint>, args: InitializeMintArgs) -> Result<()> {
+    // Reject zero/default pubkeys on all role assignments.
+    require!(
+        args.kyc_registrar != Pubkey::default()
+            && args.issuer != Pubkey::default()
+            && args.burn_authority != Pubkey::default()
+            && args.compliance_officer != Pubkey::default(),
+        RwaGuardError::ZeroPubkey
+    );
+
     let extensions = [
         ExtensionType::TransferHook,
         ExtensionType::PermanentDelegate,
@@ -80,30 +103,24 @@ pub fn handler(ctx: Context<InitializeMint>, args: InitializeMintArgs) -> Result
         ctx.accounts.token_program.key,
     )?;
 
-    // 2. Initialize TransferHook extension pointing to this program (authority immutable = None).
+    // 2. Initialize TransferHook extension pointing immutably (`authority = None`) to this program.
     let init_hook_ix = transfer_hook::instruction::initialize(
         ctx.accounts.token_program.key,
         ctx.accounts.mint.key,
         None,
         Some(crate::ID),
     )?;
-    invoke(
-        &init_hook_ix,
-        &[ctx.accounts.mint.to_account_info()],
-    )?;
+    invoke(&init_hook_ix, &[ctx.accounts.mint.to_account_info()])?;
 
-    // 3. Initialize PermanentDelegate extension pointing to the permanent_delegate PDA.
+    // 3. Initialize PermanentDelegate extension pointing to the `permanent_delegate` PDA.
     let init_delegate_ix = spl_token_2022::instruction::initialize_permanent_delegate(
         ctx.accounts.token_program.key,
         ctx.accounts.mint.key,
         ctx.accounts.permanent_delegate.key,
     )?;
-    invoke(
-        &init_delegate_ix,
-        &[ctx.accounts.mint.to_account_info()],
-    )?;
+    invoke(&init_delegate_ix, &[ctx.accounts.mint.to_account_info()])?;
 
-    // 4. Initialize the Mint itself with mint_authority PDA and no raw EOA freeze authority.
+    // 4. Initialize the Mint itself with `mint_authority` PDA and no raw EOA freeze authority.
     let init_mint_ix = spl_token_2022::instruction::initialize_mint2(
         ctx.accounts.token_program.key,
         ctx.accounts.mint.key,
@@ -111,15 +128,13 @@ pub fn handler(ctx: Context<InitializeMint>, args: InitializeMintArgs) -> Result
         None,
         args.decimals,
     )?;
-    invoke(
-        &init_mint_ix,
-        &[ctx.accounts.mint.to_account_info()],
-    )?;
+    invoke(&init_mint_ix, &[ctx.accounts.mint.to_account_info()])?;
 
-    // 5. Persist ComplianceConfig with strict role separation.
+    // 5. Persist ComplianceConfig with strict role separation and no pending admin.
     let config = &mut ctx.accounts.config;
     config.mint = ctx.accounts.mint.key();
     config.admin = ctx.accounts.admin.key();
+    config.pending_admin = None;
     config.kyc_registrar = args.kyc_registrar;
     config.issuer = args.issuer;
     config.burn_authority = args.burn_authority;

@@ -1,3 +1,8 @@
+//! Compliance-officer-only atomic regulatory recovery (`regulatory_seize`).
+//!
+//! Moves tokens from any target account (even if frozen or revoked) into a strictly
+//! KYC-verified recovery vault with a guaranteed net-zero supply delta (`burn` + `mint_to`).
+
 use anchor_lang::prelude::*;
 use anchor_spl::token_2022::{burn, mint_to, Burn, MintTo, Token2022};
 use anchor_spl::token_interface::{Mint, TokenAccount};
@@ -9,14 +14,17 @@ use crate::state::{ComplianceConfig, KycRecord};
 
 #[derive(Accounts)]
 pub struct RegulatorySeize<'info> {
+    /// Configured `compliance_officer` signer (only role permitted to execute regulatory recovery).
     #[account(
         constraint = compliance_officer.key() == config.compliance_officer @ RwaGuardError::UnauthorizedComplianceOfficer
     )]
     pub compliance_officer: Signer<'info>,
 
+    /// Associated Token-2022 mint.
     #[account(mut)]
     pub mint: InterfaceAccount<'info, Mint>,
 
+    /// Global compliance configuration PDA.
     #[account(
         seeds = [CONFIG_SEED, mint.key().as_ref()],
         bump = config.config_bump,
@@ -24,20 +32,21 @@ pub struct RegulatorySeize<'info> {
     )]
     pub config: Account<'info, ComplianceConfig>,
 
-    /// CHECK: PDA configured as Token-2022 Mint Authority.
+    /// CHECK: Zero-data PDA configured as Token-2022 Mint Authority.
     #[account(
         seeds = [MINT_AUTHORITY_SEED, mint.key().as_ref()],
         bump = config.mint_auth_bump,
     )]
     pub mint_authority: UncheckedAccount<'info>,
 
-    /// CHECK: PDA configured as Token-2022 Permanent Delegate.
+    /// CHECK: Zero-data PDA configured as Token-2022 Permanent Delegate.
     #[account(
         seeds = [PERMANENT_DELEGATE_SEED, mint.key().as_ref()],
         bump = config.delegate_bump,
     )]
     pub permanent_delegate: UncheckedAccount<'info>,
 
+    /// Source Token-2022 account being seized.
     #[account(
         mut,
         token::mint = mint,
@@ -45,14 +54,16 @@ pub struct RegulatorySeize<'info> {
     )]
     pub from_token_account: InterfaceAccount<'info, TokenAccount>,
 
+    /// Destination recovery vault Token-2022 account (must be distinct from source).
     #[account(
         mut,
         token::mint = mint,
         token::token_program = token_program,
+        constraint = recovery_token_account.key() != from_token_account.key() @ RwaGuardError::SameAccountSeize,
     )]
     pub recovery_token_account: InterfaceAccount<'info, TokenAccount>,
 
-    /// Source KYC record (retained for audit traceability).
+    /// Source wallet's `KycRecord` PDA (retained for audit traceability; may be frozen/revoked).
     #[account(
         seeds = [KYC_SEED, mint.key().as_ref(), from_token_account.owner.as_ref()],
         bump = from_kyc.bump,
@@ -61,7 +72,7 @@ pub struct RegulatorySeize<'info> {
     )]
     pub from_kyc: Account<'info, KycRecord>,
 
-    /// Destination recovery vault KYC record — MUST be active, non-frozen, and unexpired.
+    /// Destination recovery vault `KycRecord` PDA — MUST be active, non-frozen, and unexpired.
     #[account(
         seeds = [KYC_SEED, mint.key().as_ref(), recovery_token_account.owner.as_ref()],
         bump = recovery_kyc.bump,
@@ -73,6 +84,14 @@ pub struct RegulatorySeize<'info> {
     pub token_program: Program<'info, Token2022>,
 }
 
+/// Atomically seizes `amount` tokens from `from_token_account` into `recovery_token_account`.
+///
+/// **Why `burn` + `mint_to` instead of `transfer_checked`:**
+/// Because `rwa_guard` is also the Token-2022 Transfer Hook program for this mint, invoking
+/// `Token-2022::transfer_checked` from inside `rwa_guard` triggers `rwa_guard -> Token-2022 -> rwa_guard`
+/// CPI reentrancy, which the Solana runtime forbids. Atomically burning via `permanent_delegate`
+/// and immediately re-minting via `mint_authority` inside the same instruction preserves a strict
+/// **net-zero supply invariant** while eliminating CPI reentrancy.
 pub fn handler(ctx: Context<RegulatorySeize>, amount: u64) -> Result<()> {
     require!(amount > 0, RwaGuardError::ZeroAmount);
 
@@ -83,13 +102,6 @@ pub fn handler(ctx: Context<RegulatorySeize>, amount: u64) -> Result<()> {
         .recovery_kyc
         .validate_active(now, RwaGuardError::RecoveryVaultKycInvalid)?;
 
-    // Note on Solana CPI reentrancy:
-    // Because rwa_guard is also the Token-2022 Transfer Hook program for this mint,
-    // calling Token-2022::transfer_checked from inside rwa_guard triggers A -> B -> A
-    // reentrancy, which the Solana runtime forbids.
-    // To execute an atomic regulatory recovery within a single program without reentrancy,
-    // we burn `amount` via the permanent_delegate PDA and immediately re-mint `amount`
-    // into the verified recovery vault via the mint_authority PDA (net supply delta = 0).
     let mint_key = ctx.accounts.mint.key();
     let delegate_seeds: &[&[&[u8]]] = &[&[
         PERMANENT_DELEGATE_SEED,
