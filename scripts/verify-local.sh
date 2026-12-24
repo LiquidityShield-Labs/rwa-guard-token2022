@@ -10,19 +10,22 @@ echo "anchor : $(anchor --version)"
 echo "node   : $(node --version)"
 echo "----------------------------------------"
 
-echo "[1/5] Installing Node dependencies..."
+echo "[1/6] Installing Node dependencies..."
 npm install
 
-echo "[2/5] Running TypeScript typecheck..."
+echo "[2/6] Running TypeScript typecheck..."
 npm run typecheck
 
-echo "[3/5] Running cargo clippy (-D warnings)..."
+echo "[3/6] Checking Rust formatting (cargo fmt --check)..."
+cargo fmt --all -- --check
+
+echo "[4/6] Running cargo clippy (-D warnings)..."
 cargo clippy --all-targets -- -D warnings
 
-echo "[4/5] Building Anchor program..."
+echo "[5/6] Building Anchor program..."
 anchor build
 
-echo "[5/5] Running full Anchor test suite..."
-anchor test
+echo "[6/6] Running full Anchor test suite..."
+anchor test --skip-build
 
 echo "All checks passed."
