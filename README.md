@@ -176,3 +176,13 @@ anchor deploy --provider.cluster devnet
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+---
+
+## Roadmap / Next Milestones
+
+The current repository (`30/30` passing tests, Transfer Hook spoofing protection, atomic `burn + mint_to` recovery, and formal threat model) serves as the completed open-source foundation. Planned public-goods next milestones:
+
+- **Milestone 1 — Published `crates.io` Security SDK & CLI Verifier:** Package `rwa-guard-token2022` as a versioned `crates.io` Rust SDK with drop-in Transfer Hook spoofing guards and a standalone CLI verifier for auditing Token-2022 mint extensions and `ExtraAccountMetaList` layouts.
+- **Milestone 2 — Expanded Fuzzing / Invariant Suite & Formal Transfer Hook Spoofing Guide:** Add a CI-integrated adversarial fuzzing and invariant test harness (covering CPI spoofing, partial burn+mint reverts, and delegate/freeze interactions) alongside a public Token-2022 RWA Security & Threat-Modeling Guide.
+- **Milestone 3 — Upstream `solana-foundation/program-examples` Integration PR:** Contribute a production-grade, minimal RWA Transfer Hook security reference example and documentation PR to `solana-foundation/program-examples` (with Anchor and native Rust quickstarts).
